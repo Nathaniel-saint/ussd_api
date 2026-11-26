@@ -1,6 +1,7 @@
 from decimal import Decimal
+from django.contrib.auth.models import User
 from django.core.management.base import BaseCommand
-from creditbook.models import Shop, Customer, CreditRecord, PaymentRecord, SMSNotification
+from creditbook.models import Shop, Customer, CreditRecord
 from creditbook.utils import normalize_phone_number
 
 
@@ -10,10 +11,24 @@ class Command(BaseCommand):
     def handle(self, *args, **kwargs):
         self.stdout.write("Seeding data for PayForward Credit Book...")
 
-        # 1. Create or get Madam Paulina's Shop
+        # 0. Create or get Madam Paulina's authenticated user account
+        user, u_created = User.objects.get_or_create(
+            username='paulina',
+            defaults={
+                'first_name': 'Paulina',
+                'last_name': 'Dede Atteh',
+            }
+        )
+        if u_created:
+            user.set_password('paulina123')
+            user.save()
+            self.stdout.write(self.style.SUCCESS("Created shop owner user: paulina (password: paulina123)"))
+
+        # 1. Create or get Madam Paulina's Shop linked to her user account
         shop, created = Shop.objects.get_or_create(
             phone_number=normalize_phone_number("+233-542-898-745"),
             defaults={
+                'owner': user,
                 'name': 'Paulina Store',
                 'owner_name': 'Madam Paulina Dede Atteh',
                 'momo_number': '0542898745',
@@ -21,6 +36,10 @@ class Command(BaseCommand):
                 'location': 'Manya Block Factory',
             }
         )
+        if not shop.owner:
+            shop.owner = user
+            shop.save()
+
         if created:
             self.stdout.write(self.style.SUCCESS(f"Created store: {shop}"))
         else:
@@ -82,8 +101,6 @@ class Command(BaseCommand):
             if c_created:
                 self.stdout.write(f"Added customer: {cust.name}")
 
-            # Add credits if customer was just created
-            if c_created:
                 for c_data in item['credits']:
                     CreditRecord.objects.create(
                         shop=shop,
@@ -102,10 +119,9 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS(
             f"Successfully seeded database!\n"
-            f"Shop: {shop.name}\n"
+            f"Shop: {shop.name} (Owner Username: {user.username})\n"
             f"Owner Phone: {shop.phone_number}\n"
             f"Active Debtors: {shop.active_debtors_count}\n"
             f"Total Outstanding Credit: GHS {shop.total_outstanding_credit:.2f}\n"
             f"Total Payments Received: GHS {shop.total_payments_collected:.2f}"
         ))
-

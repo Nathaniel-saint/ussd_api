@@ -1,10 +1,18 @@
 from decimal import Decimal
+from django.conf import settings
 from django.db import models, transaction
-from django.utils import timezone
 from .utils import normalize_phone_number, format_currency
 
 
 class Shop(models.Model):
+    owner = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='shop',
+        null=True,
+        blank=True,
+        help_text="Authenticated shop owner user account"
+    )
     name = models.CharField(max_length=150, default="Paulina Store")
     owner_name = models.CharField(max_length=150, default="Madam Paulina Dede Atteh")
     phone_number = models.CharField(max_length=30, unique=True, help_text="Store owner phone (e.g. +233542898745)")

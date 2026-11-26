@@ -3,16 +3,69 @@ from django.http import HttpResponse
 from rest_framework import viewsets, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework_simplejwt.tokens import RefreshToken
 
 from .models import Shop, Customer, CreditRecord, PaymentRecord, SMSNotification
 from .serializers import (
-    ShopSerializer, CustomerSerializer, CreditRecordSerializer,
-    PaymentRecordSerializer, SMSNotificationSerializer, USSDCallbackSerializer
+    ShopSerializer, ShopOwnerRegistrationSerializer, CustomerSerializer,
+    CreditRecordSerializer, PaymentRecordSerializer, SMSNotificationSerializer
 )
 from .services.ussd_engine import USSDEngine
 from .services.africastalking_service import AfricasTalkingService
-from .utils import normalize_phone_number, format_currency
+from .utils import format_currency
+
+
+def get_authenticated_owner_shop(user) -> Shop:
+    """
+    Returns the Shop owned by the authenticated user.
+    Raises PermissionDenied if the user does not own a shop.
+    """
+    shop = Shop.objects.filter(owner=user).first()
+    if not shop:
+        raise PermissionDenied("Your user account is not associated with any registered shop.")
+    return shop
+
+
+class ShopOwnerRegisterAPIView(APIView):
+    """
+    Register a new Shop Owner user account and Shop profile, returning JWT tokens.
+    """
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def post(self, request):
+        serializer = ShopOwnerRegistrationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = serializer.save()
+        user = result['user']
+        shop = result['shop']
+
+        refresh = RefreshToken.for_user(user)
+        return Response({
+            'username': user.username,
+            'shop': ShopSerializer(shop).data,
+            'tokens': {
+                'refresh': str(refresh),
+                'access': str(refresh.access_token),
+            }
+        }, status=status.HTTP_201_CREATED)
+
+
+class CurrentShopOwnerAPIView(APIView):
+    """
+    Retrieve the currently authenticated shop owner's user info and shop profile.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        shop = get_authenticated_owner_shop(request.user)
+        return Response({
+            'id': request.user.id,
+            'username': request.user.username,
+            'shop': ShopSerializer(shop).data
+        })
 
 
 class USSDCallbackView(APIView):
@@ -57,79 +110,144 @@ class USSDCallbackView(APIView):
 
 
 class ShopViewSet(viewsets.ModelViewSet):
-    queryset = Shop.objects.all()
+    """
+    A shop owner can only view and manage her own shop.
+    """
     serializer_class = ShopSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return Shop.objects.filter(owner=self.request.user)
+
+    def perform_create(self, serializer):
+        if Shop.objects.filter(owner=self.request.user).exists():
+            raise ValidationError("You already have a registered shop.")
+        serializer.save(owner=self.request.user)
 
 
 class CustomerViewSet(viewsets.ModelViewSet):
-    queryset = Customer.objects.all()
+    """
+    A shop owner can only create, view, and manage customers belonging to her own shop.
+    """
     serializer_class = CustomerSerializer
-    filterset_fields = ['shop', 'phone_number']
+    permission_classes = [IsAuthenticated]
 
     def get_queryset(self):
-        qs = super().get_queryset()
-        shop_id = self.request.query_params.get('shop')
+        shop = get_authenticated_owner_shop(self.request.user)
+        qs = Customer.objects.filter(shop=shop)
         has_debt = self.request.query_params.get('has_debt')
-        if shop_id:
-            qs = qs.filter(shop_id=shop_id)
-        if has_debt is not None:
-            if has_debt.lower() in ['true', '1']:
-                qs = qs.filter(credits__balance__gt=0).distinct()
+        if has_debt is not None and has_debt.lower() in ['true', '1']:
+            qs = qs.filter(credits__balance__gt=0).distinct()
         return qs
+
+    def perform_create(self, serializer):
+        shop = get_authenticated_owner_shop(self.request.user)
+        serializer.save(shop=shop)
 
 
 class CreditRecordViewSet(viewsets.ModelViewSet):
-    queryset = CreditRecord.objects.all()
+    """
+    A shop owner can add credit that ONLY she can retrieve, view, or update.
+    """
     serializer_class = CreditRecordSerializer
-    filterset_fields = ['shop', 'customer', 'status']
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        shop = get_authenticated_owner_shop(self.request.user)
+        qs = CreditRecord.objects.filter(shop=shop)
+        customer_id = self.request.query_params.get('customer')
+        status_filter = self.request.query_params.get('status')
+        if customer_id:
+            qs = qs.filter(customer_id=customer_id)
+        if status_filter:
+            qs = qs.filter(status=status_filter)
+        return qs
 
     def perform_create(self, serializer):
-        credit = serializer.save()
+        shop = get_authenticated_owner_shop(self.request.user)
+        customer = serializer.validated_data['customer']
+        if customer.shop_id != shop.id:
+            raise PermissionDenied("You cannot add credit for a customer of another shop.")
+
+        principal = serializer.validated_data['principal_amount']
+        credit = serializer.save(shop=shop, balance=principal)
+
         # Automatically trigger Africa's Talking SMS receipt to the customer
         sms_service = AfricasTalkingService()
         sms_service.notify_credit_recorded(credit.customer, credit, credit.shop)
 
 
 class PaymentRecordViewSet(viewsets.ModelViewSet):
-    queryset = PaymentRecord.objects.all()
+    """
+    A shop owner can enter customer payments ONLY for her own shop's customers/credits
+    and can only retrieve/view payments belonging to her shop.
+    """
     serializer_class = PaymentRecordSerializer
-    filterset_fields = ['shop', 'customer', 'payment_method']
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        shop = get_authenticated_owner_shop(self.request.user)
+        qs = PaymentRecord.objects.filter(shop=shop)
+        customer_id = self.request.query_params.get('customer')
+        if customer_id:
+            qs = qs.filter(customer_id=customer_id)
+        return qs
 
     def create(self, request, *args, **kwargs):
+        shop = get_authenticated_owner_shop(request.user)
         customer_id = request.data.get('customer')
         amount_raw = request.data.get('amount')
         method = request.data.get('payment_method', 'CASH')
         reference = request.data.get('reference', '')
 
-        try:
-            customer = Customer.objects.get(id=customer_id)
-            amount = Decimal(str(amount_raw))
-        except (Customer.DoesNotExist, Exception) as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        if not customer_id:
+            return Response({'error': 'customer field is required.'}, status=status.HTTP_400_BAD_REQUEST)
 
-        payment = customer.record_payment(amount=amount, payment_method=method, reference=reference)
+        # Ensure the customer strictly belongs to this authenticated shop owner
+        customer = Customer.objects.filter(id=customer_id, shop=shop).first()
+        if not customer:
+            return Response(
+                {'error': 'Customer not found in your shop.'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        try:
+            amount = Decimal(str(amount_raw))
+            payment = customer.record_payment(amount=amount, payment_method=method, reference=reference)
+        except Exception as e:
+            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
         
-        # Trigger SMS
+        # Trigger SMS receipt
         sms_service = AfricasTalkingService()
-        sms_service.notify_payment_received(customer, payment, customer.shop)
+        sms_service.notify_payment_received(customer, payment, shop)
 
         serializer = self.get_serializer(payment)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
 class SMSNotificationViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = SMSNotification.objects.all()
+    """
+    A shop owner can only view SMS logs sent to her own shop's customers.
+    """
     serializer_class = SMSNotificationSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        shop = get_authenticated_owner_shop(self.request.user)
+        customer_phones = shop.customers.values_list('phone_number', flat=True)
+        return SMSNotification.objects.filter(recipient__in=customer_phones)
 
 
 class ShopSummaryAPIView(APIView):
     """
-    Financial and operational metrics for the shop owner (Madam Paulina).
+    Financial and operational metrics strictly for the authenticated shop owner.
     """
+    permission_classes = [IsAuthenticated]
+
     def get(self, request, pk=None):
-        shop = Shop.objects.filter(pk=pk).first() if pk else Shop.objects.first()
-        if not shop:
-            return Response({'error': 'No shop found.'}, status=status.HTTP_404_NOT_FOUND)
+        shop = get_authenticated_owner_shop(request.user)
+        if pk and shop.pk != pk:
+            raise PermissionDenied("You do not have permission to view another shop's summary.")
 
         outstanding = shop.total_outstanding_credit
         collected = shop.total_payments_collected
@@ -158,21 +276,19 @@ class ShopSummaryAPIView(APIView):
 
 class TriggerReminderAPIView(APIView):
     """
-    Send payment reminder SMS to debtors.
-    Can target all debtors or a specific customer id.
+    Send payment reminder SMS strictly to debtors of the authenticated shop owner.
     """
-    def post(self, request):
-        shop = Shop.objects.first()
-        if not shop:
-            return Response({'error': 'No shop configured.'}, status=status.HTTP_404_NOT_FOUND)
+    permission_classes = [IsAuthenticated]
 
+    def post(self, request):
+        shop = get_authenticated_owner_shop(request.user)
         customer_id = request.data.get('customer_id')
         sms_service = AfricasTalkingService()
 
         if customer_id:
             customer = Customer.objects.filter(shop=shop, id=customer_id).first()
             if not customer:
-                return Response({'error': 'Customer not found.'}, status=status.HTTP_404_NOT_FOUND)
+                return Response({'error': 'Customer not found in your shop.'}, status=status.HTTP_404_NOT_FOUND)
             if customer.current_balance <= 0:
                 return Response({'message': f'{customer.name} has no outstanding debt.'}, status=status.HTTP_200_OK)
 
