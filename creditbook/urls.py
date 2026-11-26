@@ -27,8 +27,10 @@ urlpatterns = [
     path('auth/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
     path('auth/me/', CurrentShopOwnerAPIView.as_view(), name='auth-me'),
 
-    # Africa's Talking USSD Callback Endpoint
+    # Africa's Talking USSD Callback Endpoint (with and without trailing slash)
+    path('ussd', USSDCallbackView.as_view(), name='ussd-callback-no-slash'),
     path('ussd/', USSDCallbackView.as_view(), name='ussd-callback'),
+    path('ussd/callback', USSDCallbackView.as_view(), name='ussd-callback-alt-no-slash'),
     path('ussd/callback/', USSDCallbackView.as_view(), name='ussd-callback-alt'),
     
     # Shop Owner Analytics & Reminders

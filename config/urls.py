@@ -34,8 +34,10 @@ def home_status_view(request):
 urlpatterns = [
     path('', home_status_view, name='home-status'),
     path('admin/', admin.site.urls),
-    # USSD callback directly at /ussd/ or /ussd/callback/
+    # USSD callback directly at /ussd or /ussd/ (with and without trailing slash)
+    path('ussd', USSDCallbackView.as_view(), name='root-ussd-callback-no-slash'),
     path('ussd/', USSDCallbackView.as_view(), name='root-ussd-callback'),
+    path('ussd/callback', USSDCallbackView.as_view(), name='root-ussd-callback-alt-no-slash'),
     path('ussd/callback/', USSDCallbackView.as_view(), name='root-ussd-callback-alt'),
     # Full DRF API under /api/
     path('api/', include('creditbook.urls')),
