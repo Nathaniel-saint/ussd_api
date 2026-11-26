@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: creditbook-ussd
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt && python manage.py collectstatic --no-input && python manage.py migrate && python manage.py seed_data
+    startCommand: python manage.py migrate --no-input && python manage.py seed_data && gunicorn config.wsgi:application --bind 0.0.0.0:$PORT
+    envVars:
+      - key: DEBUG
+        value: "True"
+      - key: ALLOWED_HOSTS
+        value: "*"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: AT_USERNAME
+        value: sandbox
+      - key: AT_API_KEY
+        sync: false
+      - key: AT_SENDER_ID
+        value: CreditBook
+      - key: AT_ENVIRONMENT
+        value: sandbox

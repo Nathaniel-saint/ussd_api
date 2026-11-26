@@ -11,18 +11,22 @@ class Command(BaseCommand):
     def handle(self, *args, **kwargs):
         self.stdout.write("Seeding data for PayForward Credit Book...")
 
-        # 0. Create or get Madam Paulina's authenticated user account
+        # 0. Create or get Madam Paulina's authenticated user account (also admin for easy Render login)
         user, u_created = User.objects.get_or_create(
             username='paulina',
             defaults={
                 'first_name': 'Paulina',
                 'last_name': 'Dede Atteh',
+                'is_staff': True,
+                'is_superuser': True,
             }
         )
-        if u_created:
+        if u_created or not user.is_superuser:
+            user.is_staff = True
+            user.is_superuser = True
             user.set_password('paulina123')
             user.save()
-            self.stdout.write(self.style.SUCCESS("Created shop owner user: paulina (password: paulina123)"))
+            self.stdout.write(self.style.SUCCESS("Configured shop owner & admin user: paulina (password: paulina123)"))
 
         # 1. Create or get Madam Paulina's Shop linked to her user account
         shop, created = Shop.objects.get_or_create(
